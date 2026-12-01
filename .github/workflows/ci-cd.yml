@@ -1,0 +1,81 @@
+name: CI/CD to Azure App Service
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify Python syntax
+        run: python -m py_compile app.py test_app.py
+
+      - name: Run unit and mocked route tests
+        env:
+          SKIP_STORAGE_INIT: "1"
+        run: python -m unittest discover -v
+
+      - name: Stage deployment package
+        run: |
+          mkdir -p release
+          cp app.py requirements.txt release/
+          cp -r templates static release/
+
+      - name: Upload deployment artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-app
+          path: release/
+
+  deploy:
+    needs: ci
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ steps.deploy-to-webapp.outputs.webapp-url }}
+    steps:
+      - name: Download deployment artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: python-app
+          path: release
+
+      - name: Deploy to Azure Web App
+        id: deploy-to-webapp
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: saikiran-four-storage-181
+          publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
+          package: release
+
+      - name: Smoke test live endpoint
+        run: |
+          curl --fail --silent --show-error --retry 8 --retry-delay 10 --retry-all-errors --max-time 30 https://saikiran-four-storage-181.azurewebsites.net/ > /dev/null
